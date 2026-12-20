@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,7 +95,35 @@ private enum class Gps(val label: String, val color: Color) {
     GOOD("GPS", Color(0xFF43A047)),
 }
 
-private const val STALE_MS = 4000L
+private const val STALE_MS = 4000L          // 超過 4 秒沒新定位 → 紅色「GPS 中斷」
+private const val LOST_SHOW_MS = 10_000L     // 中斷顯示 10 秒後 → 回到黃色「搜尋 GPS…」
+
+/** 依精度換算成 0~4 格，像手機訊號格 */
+private fun signalBars(gps: Gps, accuracyM: Float?, reliable: Boolean): Int = when {
+    gps == Gps.SEARCHING || gps == Gps.LOST || accuracyM == null -> 0
+    !reliable -> 1
+    accuracyM <= 5f -> 4
+    accuracyM <= 10f -> 3
+    else -> 2
+}
+
+@Composable
+private fun SignalBars(bars: Int, color: Color) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        for (i in 1..4) {
+            Box(
+                Modifier
+                    .padding(horizontal = 1.dp)
+                    .width(4.dp)
+                    .height((3 + i * 3).dp)
+                    .background(
+                        if (i <= bars) color else Color(0xFF333333),
+                        RoundedCornerShape(1.dp),
+                    )
+            )
+        }
+    }
+}
 
 @Composable
 fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
@@ -111,6 +141,7 @@ fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
 
     val gps = when {
         s.lastFixElapsedMs == 0L -> Gps.SEARCHING
+        now - s.lastFixElapsedMs > STALE_MS + LOST_SHOW_MS -> Gps.SEARCHING
         now - s.lastFixElapsedMs > STALE_MS -> Gps.LOST
         !s.reliable -> Gps.WEAK
         else -> Gps.GOOD
@@ -148,7 +179,11 @@ fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
                 if (s.running) {
                     val accText = s.accuracyM?.takeIf { gps == Gps.GOOD || gps == Gps.WEAK }
                         ?.let { " ±${it.toInt()}m" } ?: ""
-                    Text(gps.label + accText, color = gps.color, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SignalBars(signalBars(gps, s.accuracyM, s.reliable), gps.color)
+                        Spacer(Modifier.width(5.dp))
+                        Text(gps.label + accText, color = gps.color, fontSize = 13.sp)
+                    }
                 } else {
                     Text("已結束", color = Color.Gray, fontSize = 13.sp)
                 }
