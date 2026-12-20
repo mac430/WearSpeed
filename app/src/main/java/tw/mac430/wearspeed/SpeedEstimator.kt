@@ -52,6 +52,16 @@ class SpeedEstimator {
         lastReliable = false
     }
 
+    /** 暫停後繼續：清掉速度與「上一個點」，但保留最高速和距離 */
+    fun prepareResume() {
+        ema = 0.0
+        initialized = false
+        lastGood = null
+        recentShown.clear()
+        reliableStreak = 0
+        lastReliable = false
+    }
+
     /** 回傳要顯示的速度（km/h） */
     fun onLocation(loc: Location): Double {
         val acc = if (loc.hasAccuracy()) loc.accuracy else 999f

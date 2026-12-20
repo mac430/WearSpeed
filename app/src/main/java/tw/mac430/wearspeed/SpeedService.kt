@@ -26,6 +26,8 @@ import androidx.wear.ongoing.Status
 class SpeedService : Service(), LocationListener {
 
     companion object {
+        const val ACTION_PAUSE = "tw.mac430.wearspeed.PAUSE"
+        const val ACTION_RESUME = "tw.mac430.wearspeed.RESUME"
         private const val CHANNEL_ID = "speed"
         private const val NOTIFICATION_ID = 1
     }
@@ -33,11 +35,23 @@ class SpeedService : Service(), LocationListener {
     private val estimator = SpeedEstimator()
     private var wakeLock: PowerManager.WakeLock? = null
     private var started = false
+    private var paused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (started) return START_STICKY
+        if (started) {
+            when (intent?.action) {
+                ACTION_PAUSE -> pause()
+                ACTION_RESUME -> resume()
+            }
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_PAUSE || intent?.action == ACTION_RESUME) {
+            // 服務沒在跑時收到暫停/繼續，直接忽略
+            stopSelf()
+            return START_NOT_STICKY
+        }
         started = true
 
         startAsForeground()
@@ -51,6 +65,23 @@ class SpeedService : Service(), LocationListener {
 
         requestGps()
         return START_STICKY
+    }
+
+    /** 暫停：停止收 GPS（省電），保留最高速與距離 */
+    private fun pause() {
+        if (paused) return
+        paused = true
+        (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(this)
+        TripRepo.update { it.copy(paused = true, speedKmh = 0.0) }
+    }
+
+    /** 繼續：重新收 GPS；暫停期間移動的距離不會被算進去 */
+    private fun resume() {
+        if (!paused) return
+        paused = false
+        estimator.prepareResume()
+        TripRepo.update { it.copy(paused = false, lastFixElapsedMs = 0L) }
+        requestGps()
     }
 
     private fun startAsForeground() {
@@ -106,6 +137,7 @@ class SpeedService : Service(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
+        if (paused) return
         val shown = estimator.onLocation(location)
         TripRepo.update {
             it.copy(

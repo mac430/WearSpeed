@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class TripState(
     val running: Boolean = false,
+    val paused: Boolean = false,
     /** 平滑後、要顯示的速度（km/h） */
     val speedKmh: Double = 0.0,
     val maxKmh: Double = 0.0,

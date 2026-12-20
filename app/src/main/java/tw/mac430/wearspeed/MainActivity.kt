@@ -11,7 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,19 +19,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -40,11 +43,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.wear.compose.material.Chip
-import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material.Button
+import androidx.wear.compose.material.ButtonDefaults
+import androidx.wear.compose.material.HorizontalPageIndicator
 import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.PageIndicatorState
 import androidx.wear.compose.material.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -60,11 +66,17 @@ class MainActivity : ComponentActivity() {
         // 這個畫面開著時螢幕保持常亮
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
-            SpeedScreen(
+            App(
                 onStart = { ensurePermissionThenStart() },
+                onPause = { sendAction(SpeedService.ACTION_PAUSE) },
+                onResume = { sendAction(SpeedService.ACTION_RESUME) },
                 onStop = { stopService(Intent(this, SpeedService::class.java)) },
             )
         }
+    }
+
+    private fun sendAction(action: String) {
+        startService(Intent(this, SpeedService::class.java).setAction(action))
     }
 
     private fun ensurePermissionThenStart() {
@@ -98,6 +110,13 @@ private enum class Gps(val label: String, val color: Color) {
 private const val STALE_MS = 4000L          // 超過 4 秒沒新定位 → 紅色「GPS 中斷」
 private const val LOST_SHOW_MS = 10_000L     // 中斷顯示 10 秒後 → 回到黃色「搜尋 GPS…」
 
+private const val PAGE_CONTROLS = 0
+private const val PAGE_SPEED = 1
+
+private val Yellow = Color(0xFFFFB300)
+private val Red = Color(0xFFE53935)
+private val Green = Color(0xFF43A047)
+
 /** 依精度換算成 0~4 格，像手機訊號格 */
 private fun signalBars(gps: Gps, accuracyM: Float?, reliable: Boolean): Int = when {
     gps == Gps.SEARCHING || gps == Gps.LOST || accuracyM == null -> 0
@@ -126,10 +145,53 @@ private fun SignalBars(bars: Int, color: Color) {
 }
 
 @Composable
-fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
+fun App(
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+) {
     val s by TripRepo.state.collectAsStateWithLifecycle()
-    val haptic = LocalHapticFeedback.current
+    val pagerState = rememberPagerState(initialPage = PAGE_SPEED) { 2 }
+    val scope = rememberCoroutineScope()
+    val backToSpeed: () -> Unit = { scope.launch { pagerState.animateScrollToPage(PAGE_SPEED) } }
 
+    val indicatorState = remember(pagerState) { PagerIndicatorState(pagerState) }
+
+    MaterialTheme {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                when (page) {
+                    PAGE_CONTROLS -> ControlsPage(
+                        s = s,
+                        onStart = { onStart(); backToSpeed() },
+                        onPause = { onPause(); backToSpeed() },
+                        onResume = { onResume(); backToSpeed() },
+                        onStop = { onStop(); backToSpeed() },
+                    )
+                    else -> SpeedPage(s = s, onStart = onStart)
+                }
+            }
+            HorizontalPageIndicator(
+                pageIndicatorState = indicatorState,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp),
+            )
+        }
+    }
+}
+
+private class PagerIndicatorState(private val pager: PagerState) : PageIndicatorState {
+    override val pageOffset: Float get() = pager.currentPageOffsetFraction
+    override val selectedPage: Int get() = pager.currentPage
+    override val pageCount: Int get() = pager.pageCount
+}
+
+@Composable
+private fun SpeedPage(s: TripState, onStart: () -> Unit) {
     // 每半秒更新一次「現在時間」，用來判斷 GPS 是否中斷
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) {
@@ -139,44 +201,34 @@ fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
         }
     }
 
-    val gps = when {
-        s.lastFixElapsedMs == 0L -> Gps.SEARCHING
-        now - s.lastFixElapsedMs > STALE_MS + LOST_SHOW_MS -> Gps.SEARCHING
-        now - s.lastFixElapsedMs > STALE_MS -> Gps.LOST
-        !s.reliable -> Gps.WEAK
-        else -> Gps.GOOD
-    }
-    val speedFresh = s.running && (gps == Gps.GOOD || gps == Gps.WEAK)
-
-    MaterialTheme {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(s.running) {
-                    detectTapGestures(onLongPress = {
-                        if (s.running) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onStop()
-                        }
-                    })
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (!s.hasTrip) {
-                Chip(
-                    onClick = onStart,
-                    label = { Text("開始測速", fontSize = 18.sp) },
-                    colors = ChipDefaults.primaryChipColors(),
-                )
-                return@Box
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (!s.hasTrip) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                RoundButton("開始", Green, onStart)
+                Spacer(Modifier.height(10.dp))
+                Text("之後往右滑可暫停 / 停止", color = Color.Gray, fontSize = 11.sp)
             }
+            return@Box
+        }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                if (s.running) {
+        val gps = when {
+            s.lastFixElapsedMs == 0L -> Gps.SEARCHING
+            now - s.lastFixElapsedMs > STALE_MS + LOST_SHOW_MS -> Gps.SEARCHING
+            now - s.lastFixElapsedMs > STALE_MS -> Gps.LOST
+            !s.reliable -> Gps.WEAK
+            else -> Gps.GOOD
+        }
+        val active = s.running && !s.paused
+        val speedFresh = active && (gps == Gps.GOOD || gps == Gps.WEAK)
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            when {
+                !s.running -> Text("已結束", color = Color.Gray, fontSize = 13.sp)
+                s.paused -> Text("⏸ 已暫停", color = Yellow, fontSize = 13.sp)
+                else -> {
                     val accText = s.accuracyM?.takeIf { gps == Gps.GOOD || gps == Gps.WEAK }
                         ?.let { " ±${it.toInt()}m" } ?: ""
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -184,45 +236,84 @@ fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
                         Spacer(Modifier.width(5.dp))
                         Text(gps.label + accText, color = gps.color, fontSize = 13.sp)
                     }
-                } else {
-                    Text("已結束", color = Color.Gray, fontSize = 13.sp)
                 }
+            }
 
+            Text(
+                text = if (speedFresh) s.speedKmh.toInt().toString() else "--",
+                color = when {
+                    !speedFresh -> Color.DarkGray
+                    gps == Gps.WEAK -> Color.Gray   // 訊號弱：數字變灰，提醒不太準
+                    else -> Color.White
+                },
+                fontSize = 88.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                lineHeight = 88.sp,
+            )
+            Text("km/h", color = Color.Gray, fontSize = 14.sp)
+
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("最高 ${s.maxKmh.toInt()}", color = Color.White, fontSize = 16.sp)
+                Spacer(Modifier.width(14.dp))
                 Text(
-                    text = if (speedFresh) s.speedKmh.toInt().toString() else "--",
-                    color = when {
-                        !speedFresh -> Color.DarkGray
-                        gps == Gps.WEAK -> Color.Gray   // 訊號弱：數字變灰，提醒不太準
-                        else -> Color.White
-                    },
-                    fontSize = 96.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 96.sp,
+                    String.format(Locale.US, "%.2f km", s.distanceM / 1000.0),
+                    color = Color.White, fontSize = 16.sp,
                 )
-                Text("km/h", color = Color.Gray, fontSize = 14.sp)
+            }
+        }
+    }
+}
 
-                Spacer(Modifier.height(6.dp))
+@Composable
+private fun ControlsPage(
+    s: TripState,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = when {
+                    !s.running -> if (s.hasTrip) "上一趟已結束" else "尚未開始"
+                    s.paused -> "已暫停"
+                    else -> "測速中"
+                },
+                color = Color.Gray, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            if (!s.running) {
+                RoundButton(if (s.hasTrip) "新的一趟" else "開始", Green, onStart)
+            } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("最高 ${s.maxKmh.toInt()}", color = Color.White, fontSize = 16.sp)
-                    Spacer(Modifier.width(14.dp))
-                    Text(
-                        String.format(Locale.US, "%.2f km", s.distanceM / 1000.0),
-                        color = Color.White, fontSize = 16.sp,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-
-                if (s.running) {
-                    Text("長按結束", color = Color.DarkGray, fontSize = 11.sp)
-                } else {
-                    Chip(
-                        onClick = onStart,
-                        label = { Text("新的一趟") },
-                        colors = ChipDefaults.primaryChipColors(),
-                    )
+                    if (s.paused) {
+                        RoundButton("繼續", Green, onResume)
+                    } else {
+                        RoundButton("暫停", Yellow, onPause)
+                    }
+                    Spacer(Modifier.width(18.dp))
+                    RoundButton("停止", Red, onStop)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RoundButton(label: String, color: Color, onClick: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    Button(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        },
+        modifier = Modifier.size(64.dp),
+        colors = ButtonDefaults.buttonColors(backgroundColor = color, contentColor = Color.Black),
+    ) {
+        Text(label, fontSize = if (label.length > 2) 13.sp else 16.sp, fontWeight = FontWeight.Bold)
     }
 }
