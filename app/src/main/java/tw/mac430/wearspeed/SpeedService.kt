@@ -114,6 +114,7 @@ class SpeedService : Service(), LocationListener {
                 distanceM = estimator.distanceM,
                 accuracyM = if (location.hasAccuracy()) location.accuracy else null,
                 lastFixElapsedMs = SystemClock.elapsedRealtime(),
+                reliable = estimator.lastReliable,
             )
         }
     }

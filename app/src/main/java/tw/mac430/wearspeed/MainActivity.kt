@@ -112,7 +112,7 @@ fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
     val gps = when {
         s.lastFixElapsedMs == 0L -> Gps.SEARCHING
         now - s.lastFixElapsedMs > STALE_MS -> Gps.LOST
-        (s.accuracyM ?: 999f) > SpeedEstimator.GOOD_ACCURACY_M -> Gps.WEAK
+        !s.reliable -> Gps.WEAK
         else -> Gps.GOOD
     }
     val speedFresh = s.running && (gps == Gps.GOOD || gps == Gps.WEAK)
@@ -155,7 +155,11 @@ fun SpeedScreen(onStart: () -> Unit, onStop: () -> Unit) {
 
                 Text(
                     text = if (speedFresh) s.speedKmh.toInt().toString() else "--",
-                    color = if (speedFresh) Color.White else Color.DarkGray,
+                    color = when {
+                        !speedFresh -> Color.DarkGray
+                        gps == Gps.WEAK -> Color.Gray   // 訊號弱：數字變灰，提醒不太準
+                        else -> Color.White
+                    },
                     fontSize = 96.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,

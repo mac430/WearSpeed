@@ -15,6 +15,8 @@ data class TripState(
     /** 最近一次定位的時間（SystemClock.elapsedRealtime 毫秒），0 = 還沒定位到 */
     val lastFixElapsedMs: Long = 0L,
     val hasTrip: Boolean = false,
+    /** 最近一次定位是否同時通過位置精度與速度精度門檻 */
+    val reliable: Boolean = false,
 )
 
 /** Service 和畫面之間共用的狀態 */
