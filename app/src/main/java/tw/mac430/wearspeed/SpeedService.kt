@@ -1,0 +1,132 @@
+package tw.mac430.wearspeed
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.wear.ongoing.OngoingActivity
+import androidx.wear.ongoing.Status
+
+/** 前台服務：持續收 GPS，螢幕暗掉或切到錶面也不會停 */
+class SpeedService : Service(), LocationListener {
+
+    companion object {
+        private const val CHANNEL_ID = "speed"
+        private const val NOTIFICATION_ID = 1
+    }
+
+    private val estimator = SpeedEstimator()
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var started = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (started) return START_STICKY
+        started = true
+
+        startAsForeground()
+
+        estimator.reset()
+        TripRepo.set(TripState(running = true, hasTrip = true))
+
+        wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WearSpeed::gps")
+            .apply { acquire(6 * 60 * 60 * 1000L) } // 最長 6 小時保險
+
+        requestGps()
+        return START_STICKY
+    }
+
+    private fun startAsForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "速度表", NotificationManager.IMPORTANCE_LOW)
+        )
+
+        val openApp = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_speed)
+            .setContentTitle("速度表")
+            .setContentText("GPS 測速中")
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+
+        // Wear OS 的「進行中活動」：錶面下方會出現圖示，點一下就回到速度表
+        OngoingActivity.Builder(applicationContext, NOTIFICATION_ID, builder)
+            .setStaticIcon(R.drawable.ic_speed)
+            .setTouchIntent(openApp)
+            .setStatus(Status.Builder().addTemplate("測速中").build())
+            .build()
+            .apply(applicationContext)
+
+        ServiceCompat.startForeground(
+            this, NOTIFICATION_ID, builder.build(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestGps() {
+        val granted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            stopSelf()
+            return
+        }
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        // 每秒一筆、不設最小距離；直接用手錶自己的 GPS 晶片
+        lm.requestLocationUpdates(
+            LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
+        )
+    }
+
+    override fun onLocationChanged(location: Location) {
+        val shown = estimator.onLocation(location)
+        TripRepo.update {
+            it.copy(
+                speedKmh = shown,
+                maxKmh = estimator.maxKmh,
+                distanceM = estimator.distanceM,
+                accuracyM = if (location.hasAccuracy()) location.accuracy else null,
+                lastFixElapsedMs = SystemClock.elapsedRealtime(),
+            )
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+    override fun onProviderEnabled(provider: String) {}
+    override fun onProviderDisabled(provider: String) {}
+
+    override fun onDestroy() {
+        (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(this)
+        wakeLock?.let { if (it.isHeld) it.release() }
+        TripRepo.update { it.copy(running = false) }
+        super.onDestroy()
+    }
+}
