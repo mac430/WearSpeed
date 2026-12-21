@@ -58,4 +58,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.wear:wear-ongoing:1.0.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    // play-services 會帶進舊版 fragment，和 registerForActivityResult 衝突，指定新版
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 }
