@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.GnssStatus
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.IBinder
@@ -22,12 +23,6 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.wear.ongoing.OngoingActivity
 import androidx.wear.ongoing.Status
-import com.google.android.gms.location.FusedLocationProviderClient
-import com.google.android.gms.location.LocationCallback
-import com.google.android.gms.location.LocationRequest
-import com.google.android.gms.location.LocationResult
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
 
 /** 前台服務：持續收 GPS，螢幕暗掉或切到錶面也不會停 */
 class SpeedService : Service() {
@@ -44,14 +39,8 @@ class SpeedService : Service() {
     private var started = false
     private var paused = false
 
-    // 用 Google 的 Fused Location Provider：手錶和手機連線時可改用手機 GPS（天線較好），
-    // 斷線時自動用手錶自己的 GPS（Wear OS 官方建議做法）
-    private lateinit var fused: FusedLocationProviderClient
-    private val locationCallback = object : LocationCallback() {
-        override fun onLocationResult(result: LocationResult) {
-            result.locations.forEach { handleLocation(it) }
-        }
-    }
+    // 只用手錶自己的 GPS 晶片（不經手機、不經 Google Play 服務）
+    private val gpsListener = LocationListener { handleLocation(it) }
 
     // 手錶自己 GPS 晶片的衛星狀態（只拿來顯示診斷資訊）
     private val gnssCallback = object : GnssStatus.Callback() {
@@ -153,22 +142,18 @@ class SpeedService : Service() {
             stopSelf()
             return
         }
-        if (!::fused.isInitialized) fused = LocationServices.getFusedLocationProviderClient(this)
-        // 每秒一筆、高精度
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-            .setMinUpdateIntervalMillis(500L)
-            .setWaitForAccurateLocation(false)
-            .build()
-        fused.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
-
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        // 每秒一筆、不設最小距離
+        lm.requestLocationUpdates(
+            LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper()
+        )
         lm.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
     }
 
     private fun stopGps() {
-        if (::fused.isInitialized) fused.removeLocationUpdates(locationCallback)
-        (getSystemService(LOCATION_SERVICE) as LocationManager)
-            .unregisterGnssStatusCallback(gnssCallback)
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        lm.removeUpdates(gpsListener)
+        lm.unregisterGnssStatusCallback(gnssCallback)
         TripRepo.update { it.copy(satsUsed = 0, satsVisible = 0) }
     }
 

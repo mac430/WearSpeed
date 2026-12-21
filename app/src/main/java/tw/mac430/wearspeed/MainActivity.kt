@@ -197,7 +197,7 @@ private fun SpeedPage(s: TripState, onStart: () -> Unit) {
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(500)
+            delay(1000)
             now = SystemClock.elapsedRealtime()
         }
     }
@@ -288,7 +288,7 @@ private fun ControlsPage(
             )
             if (s.running && !s.paused && s.satsVisible > 0) {
                 Text(
-                    "手錶衛星 ${s.satsUsed} / ${s.satsVisible}",
+                    "衛星 ${s.satsUsed} / ${s.satsVisible}",
                     color = Color.DarkGray, fontSize = 11.sp,
                 )
             }
