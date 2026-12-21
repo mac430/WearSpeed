@@ -10,8 +10,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
-import android.location.LocationListener
+import android.location.GnssStatus
 import android.location.LocationManager
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -21,9 +22,15 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.wear.ongoing.OngoingActivity
 import androidx.wear.ongoing.Status
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 
 /** 前台服務：持續收 GPS，螢幕暗掉或切到錶面也不會停 */
-class SpeedService : Service(), LocationListener {
+class SpeedService : Service() {
 
     companion object {
         const val ACTION_PAUSE = "tw.mac430.wearspeed.PAUSE"
@@ -36,6 +43,23 @@ class SpeedService : Service(), LocationListener {
     private var wakeLock: PowerManager.WakeLock? = null
     private var started = false
     private var paused = false
+
+    // 用 Google 的 Fused Location Provider：手錶和手機連線時可改用手機 GPS（天線較好），
+    // 斷線時自動用手錶自己的 GPS（Wear OS 官方建議做法）
+    private lateinit var fused: FusedLocationProviderClient
+    private val locationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            result.locations.forEach { handleLocation(it) }
+        }
+    }
+
+    // 手錶自己 GPS 晶片的衛星狀態（只拿來顯示診斷資訊）
+    private val gnssCallback = object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+            val used = (0 until status.satelliteCount).count { status.usedInFix(it) }
+            TripRepo.update { it.copy(satsUsed = used, satsVisible = status.satelliteCount) }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,7 +95,7 @@ class SpeedService : Service(), LocationListener {
     private fun pause() {
         if (paused) return
         paused = true
-        (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(this)
+        stopGps()
         TripRepo.update { it.copy(paused = true, speedKmh = 0.0) }
     }
 
@@ -129,14 +153,26 @@ class SpeedService : Service(), LocationListener {
             stopSelf()
             return
         }
+        if (!::fused.isInitialized) fused = LocationServices.getFusedLocationProviderClient(this)
+        // 每秒一筆、高精度
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+            .setMinUpdateIntervalMillis(500L)
+            .setWaitForAccurateLocation(false)
+            .build()
+        fused.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
+
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
-        // 每秒一筆、不設最小距離；直接用手錶自己的 GPS 晶片
-        lm.requestLocationUpdates(
-            LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper()
-        )
+        lm.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
     }
 
-    override fun onLocationChanged(location: Location) {
+    private fun stopGps() {
+        if (::fused.isInitialized) fused.removeLocationUpdates(locationCallback)
+        (getSystemService(LOCATION_SERVICE) as LocationManager)
+            .unregisterGnssStatusCallback(gnssCallback)
+        TripRepo.update { it.copy(satsUsed = 0, satsVisible = 0) }
+    }
+
+    private fun handleLocation(location: Location) {
         if (paused) return
         val shown = estimator.onLocation(location)
         TripRepo.update {
@@ -151,13 +187,9 @@ class SpeedService : Service(), LocationListener {
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
-    override fun onProviderEnabled(provider: String) {}
-    override fun onProviderDisabled(provider: String) {}
 
     override fun onDestroy() {
-        (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(this)
+        stopGps()
         wakeLock?.let { if (it.isHeld) it.release() }
         TripRepo.update { it.copy(running = false) }
         super.onDestroy()

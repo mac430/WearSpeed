@@ -107,8 +107,9 @@ private enum class Gps(val label: String, val color: Color) {
     GOOD("GPS", Color(0xFF43A047)),
 }
 
-private const val STALE_MS = 4000L          // 超過 4 秒沒新定位 → 紅色「GPS 中斷」
-private const val LOST_SHOW_MS = 10_000L     // 中斷顯示 10 秒後 → 回到黃色「搜尋 GPS…」
+private const val FRESH_MS = 3000L          // 3 秒內有新定位 → 正常
+private const val HOLD_MS = 8000L           // 3~8 秒沒新定位 → 保留最後速度（灰色），短暫遮蔽不跳「中斷」
+private const val LOST_SHOW_MS = 10_000L    // 超過 8 秒 → 紅色「GPS 中斷」，顯示 10 秒後回到「搜尋 GPS…」
 
 private const val PAGE_CONTROLS = 0
 private const val PAGE_SPEED = 1
@@ -213,8 +214,9 @@ private fun SpeedPage(s: TripState, onStart: () -> Unit) {
 
         val gps = when {
             s.lastFixElapsedMs == 0L -> Gps.SEARCHING
-            now - s.lastFixElapsedMs > STALE_MS + LOST_SHOW_MS -> Gps.SEARCHING
-            now - s.lastFixElapsedMs > STALE_MS -> Gps.LOST
+            now - s.lastFixElapsedMs > HOLD_MS + LOST_SHOW_MS -> Gps.SEARCHING
+            now - s.lastFixElapsedMs > HOLD_MS -> Gps.LOST
+            now - s.lastFixElapsedMs > FRESH_MS -> Gps.WEAK
             !s.reliable -> Gps.WEAK
             else -> Gps.GOOD
         }
@@ -284,6 +286,12 @@ private fun ControlsPage(
                 },
                 color = Color.Gray, fontSize = 13.sp,
             )
+            if (s.running && !s.paused && s.satsVisible > 0) {
+                Text(
+                    "手錶衛星 ${s.satsUsed} / ${s.satsVisible}",
+                    color = Color.DarkGray, fontSize = 11.sp,
+                )
+            }
             Spacer(Modifier.height(12.dp))
 
             if (!s.running) {
