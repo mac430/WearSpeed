@@ -10,10 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
-import android.location.GnssStatus
 import android.location.LocationListener
 import android.location.LocationManager
-import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -42,13 +40,8 @@ class SpeedService : Service() {
     // 只用手錶自己的 GPS 晶片（不經手機、不經 Google Play 服務）
     private val gpsListener = LocationListener { handleLocation(it) }
 
-    // 手錶自己 GPS 晶片的衛星狀態（只拿來顯示診斷資訊）
-    private val gnssCallback = object : GnssStatus.Callback() {
-        override fun onSatelliteStatusChanged(status: GnssStatus) {
-            val used = (0 until status.satelliteCount).count { status.usedInFix(it) }
-            TripRepo.update { it.copy(satsUsed = used, satsVisible = status.satelliteCount) }
-        }
-    }
+    private lateinit var battery: BatteryMeter
+    private var lastBatteryMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -74,24 +67,37 @@ class SpeedService : Service() {
 
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WearSpeed::gps")
-            .apply { acquire(6 * 60 * 60 * 1000L) } // 最長 6 小時保險
+        holdCpu()
+        battery = BatteryMeter(this).also { it.begin() }
 
         requestGps()
         return START_STICKY
     }
 
-    /** 暫停：停止收 GPS（省電），保留最高速與距離 */
+    private fun holdCpu() {
+        wakeLock?.acquire(6 * 60 * 60 * 1000L) // 最長 6 小時保險
+    }
+
+    private fun releaseCpu() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    /** 暫停：停止收 GPS 並讓處理器可以休眠，保留最高速與距離 */
     private fun pause() {
         if (paused) return
         paused = true
         stopGps()
-        TripRepo.update { it.copy(paused = true, speedKmh = 0.0) }
+        val use = battery.end()
+        TripRepo.update { it.copy(paused = true, speedKmh = 0.0, battery = use) }
+        releaseCpu()
     }
 
     /** 繼續：重新收 GPS；暫停期間移動的距離不會被算進去 */
     private fun resume() {
         if (!paused) return
         paused = false
+        holdCpu()
+        battery.begin()
         estimator.prepareResume()
         TripRepo.update { it.copy(paused = false, lastFixElapsedMs = 0L) }
         requestGps()
@@ -147,27 +153,30 @@ class SpeedService : Service() {
         lm.requestLocationUpdates(
             LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper()
         )
-        lm.registerGnssStatusCallback(gnssCallback, Handler(Looper.getMainLooper()))
     }
 
     private fun stopGps() {
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
         lm.removeUpdates(gpsListener)
-        lm.unregisterGnssStatusCallback(gnssCallback)
-        TripRepo.update { it.copy(satsUsed = 0, satsVisible = 0) }
     }
 
     private fun handleLocation(location: Location) {
         if (paused) return
         val shown = estimator.onLocation(location)
+        val now = SystemClock.elapsedRealtime()
+        val use = if (now - lastBatteryMs >= 30_000L) {
+            lastBatteryMs = now
+            battery.snapshot()
+        } else null
         TripRepo.update {
             it.copy(
                 speedKmh = shown,
                 maxKmh = estimator.maxKmh,
                 distanceM = estimator.distanceM,
                 accuracyM = if (location.hasAccuracy()) location.accuracy else null,
-                lastFixElapsedMs = SystemClock.elapsedRealtime(),
+                lastFixElapsedMs = now,
                 reliable = estimator.lastReliable,
+                battery = use ?: it.battery,
             )
         }
     }
@@ -175,8 +184,11 @@ class SpeedService : Service() {
 
     override fun onDestroy() {
         stopGps()
-        wakeLock?.let { if (it.isHeld) it.release() }
-        TripRepo.update { it.copy(running = false) }
+        releaseCpu()
+        if (::battery.isInitialized) {
+            val use = battery.end()
+            TripRepo.update { it.copy(running = false, paused = false, battery = use) }
+        }
         super.onDestroy()
     }
 }

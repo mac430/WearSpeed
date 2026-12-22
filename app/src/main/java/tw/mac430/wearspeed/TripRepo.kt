@@ -18,9 +18,7 @@ data class TripState(
     val hasTrip: Boolean = false,
     /** 最近一次定位是否同時通過位置精度與速度精度門檻 */
     val reliable: Boolean = false,
-    /** 手錶 GPS 晶片：用於定位的衛星數 / 可見衛星數（診斷用） */
-    val satsUsed: Int = 0,
-    val satsVisible: Int = 0,
+    val battery: BatteryUse = BatteryUse(),
 )
 
 /** Service 和畫面之間共用的狀態 */
